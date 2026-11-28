@@ -90,7 +90,7 @@ delivery:
   targets:
     preview:
       branches: ["kfirs-*"]
-      cluster: <the ID of the secret that holds the previews' kubeconfig>
+      clusterSecretID: <the ID of the secret that holds the previews' kubeconfig>
       namespace: kfirs-website-preview-${branch.slug}
       namespaceLabels:
         pod-security.kubernetes.io/enforce: restricted

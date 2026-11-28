@@ -203,7 +203,7 @@ spec:
               # preview's own namespace is, which policy cobranch-namespaces requires and which keeps ClusterSecretStore
               # gcp-secret-manager out of its reach (docs/delivery/designs/cobranch-jobs.md).
               jobs:
-                admissionPolicy: false
+                admissionPoliciesEnabled: false
                 namespaceLabels:
                   kfirs.com/cobranch-pull-request: "true"
                 nodeSelector:

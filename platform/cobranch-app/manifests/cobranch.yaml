@@ -187,7 +187,7 @@ spec:
         # controller (platform/cobranch/manifests/jobs-policy.yaml), not the chart's own, which the previews can't be
         # trusted to install (docs/delivery/designs/cobranch-jobs.md).
         jobs:
-          admissionPolicy: false
+          admissionPoliciesEnabled: false
           nodeSelector:
             kfirs.com/pool: ci
           tolerations:
