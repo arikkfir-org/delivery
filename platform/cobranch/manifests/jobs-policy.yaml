@@ -5,7 +5,7 @@
 # <namespace>-jobs-<organization> (docs/delivery/designs/cobranch-jobs.md). AppProjects cobranch-pull-requests and
 # cobranch-app admit ClusterRoles and ClusterRoleBindings by those names alone; these policies hold what they may say and
 # what the controller may do with them, whoever writes them, so a chart can't grant itself the cluster. The chart's own
-# policy, which says the same, stays off on the hub (jobs.admissionPolicy): a pull request's chart could otherwise
+# policy, which says the same, stays off on the hub (jobs.admissionPoliciesEnabled): a pull request's chart could otherwise
 # install a policy that refuses anything, anywhere. Wave -1: in force before any installation.
 #
 # cobranch-cluster-roles: a role named ...-controller holds namespaces, RoleBindings, and get and bind on its own

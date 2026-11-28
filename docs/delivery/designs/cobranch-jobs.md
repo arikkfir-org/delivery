@@ -52,7 +52,7 @@ Each preview runs its own pull request's chart, whose values schema refuses keys
 | `controller.nodeSelector`, `tolerations` | Pool `system` | Pool `ci` | As the installation's other workloads ([node pools](node-pools.md)) |
 | `jobs.nodeSelector`, `tolerations` | Pool `ci` | Pool `ci` | Jobs run their repositories' code, anyone's on cobranch.app: beside every repository's CI runs, never beside the hub's own components |
 | `jobs.namespaceLabels` | None | `kfirs.com/cobranch-pull-request: "true"` | A preview's job namespaces start with its own name, so policy `cobranch-namespaces` holds them as the preview's; the label keeps ClusterSecretStore `gcp-secret-manager` out of their reach |
-| `jobs.admissionPolicy` | `false` | `false` | The hub's policies hold the controller instead of the chart's own ([decisions](#decisions)) |
+| `jobs.admissionPoliciesEnabled` | `false` | `false` | The hub's policies hold the controller instead of the chart's own ([decisions](#decisions)) |
 
 Everything else is the chart's: the job namespaces' prefix (`N-jobs-`), Pod Security level (`restricted`), NetworkPolicies, LimitRange and requests.
 
