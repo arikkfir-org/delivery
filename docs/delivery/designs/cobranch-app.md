@@ -15,7 +15,7 @@ flowchart LR
   GW["Gateway traefik/cobranch-app<br/>public entry point (9443)<br/>listeners app and git<br/>certificate cobranch-app"]
   subgraph ns["namespace cobranch-app"]
     R["the chart's HTTPRoutes<br/>/ Console, /api REST, /graphql GraphQL,<br/>/auth Auth, /admin Admin, /back-office Back-office;<br/>git.cobranch.app Git server"]
-    W["Console, Back-office, REST, GraphQL,<br/>Auth, Admin and Git servers, push worker,<br/>migrate Job, maintenance CronJob"]
+    W["Console, Back-office, REST, GraphQL,<br/>Auth, Admin and Git servers, push worker,<br/>mirror worker, migrate Job, maintenance CronJob"]
     PG[("PostgreSQL, 50Gi volume<br/>accounts and Git data")]
   end
   GW --> R --> W
@@ -83,15 +83,16 @@ sequenceDiagram
 | Admission | Policy `cobranch-app-http-routes`: an HTTPRoute in namespace `cobranch-app` attaches to Gateway `traefik/cobranch-app` only, never to `traefik/protected` or `traefik/public`, which take routes for any `*.kfirs.com` host. Policy `cobranch-app-cluster-ip-services`: its Services are of type `ClusterIP`, with no external IPs |
 | Jobs | The chart's job controller on pool `system`, its ClusterRoles and ClusterRoleBinding admitted by name, `cobranch-app-…`; the organizations' jobs in namespaces `cobranch-app-jobs-<organization>` on pool `ci`. Policies `cobranch-cluster-roles`, `cobranch-job-controllers`, `cobranch-namespaces` and `cobranch-node-pool` hold them, with `jobs.admissionPoliciesEnabled` off ([Cobranch's jobs on the hub](cobranch-jobs.md)) |
 | `delivery.clusters.allowedCIDRs` | `10.30.0.1/32`, the hub's API server at its in-cluster address, the one private address a target's kubeconfig may name: organization `cobranch` delivers its website there, as an account of namespace `cobranch-website` ([Cobranch's website](cobranch-website.md)), and organization `kfirs` the family's, as an account of `kfirs-website`, and its previews, as an account that changes namespaces `kfirs-website-preview-<branch>` alone ([the family's website](kfirs-website.md)). `delivery.inCluster.enabled` stays off |
-| Network admission | NetworkPolicy `cobranch`: only namespace `traefik`, on 8080, to the Console's, the Back-office's and the servers' pods. NetworkPolicy `cobranch-git-internal`: only the REST and GraphQL servers' pods, on 8081, to the Git server's, for their internal call that reads trees and files. NetworkPolicy `cobranch-metrics`: only namespace `gmp-system`, on 9464, to the servers' and the push worker's pods ([monitoring](#monitoring)). NetworkPolicy `cobranch-jobs`: only the job namespaces labelled `cobranch.dev/installation: cobranch-app-cobranch`, on 8080, to the REST, GraphQL and Git servers' pods, for runs' API calls and checkouts ([Cobranch's jobs](cobranch-jobs.md)). The chart's own admits only the servers, the push worker, the migrate Job and the maintenance CronJob to PostgreSQL |
-| `telemetry.metrics` | `exporter: prometheus`: every server and the push worker serve their metrics at `/metrics` on port `metrics`, 9464 ([monitoring](#monitoring)) |
+| Mirrors | The chart's mirror worker on pool `system`, with the chart's sizes: it pushes repositories to the remotes they mirror to, over HTTPS and SSH, at public addresses only, since `mirrorWorker.allowedCIDRs` stays empty ([Cobranch's remote mirrors](../../cobranch/designs/remote-mirrors.md)). Nothing reaches its pods but the metrics' collectors |
+| Network admission | NetworkPolicy `cobranch`: only namespace `traefik`, on 8080, to the Console's, the Back-office's and the servers' pods. NetworkPolicy `cobranch-git-internal`: only the REST and GraphQL servers' pods, on 8081, to the Git server's, for their internal call that reads trees and files. NetworkPolicy `cobranch-metrics`: only namespace `gmp-system`, on 9464, to the servers', the push worker's and the mirror worker's pods ([monitoring](#monitoring)). NetworkPolicy `cobranch-jobs`: only the job namespaces labelled `cobranch.dev/installation: cobranch-app-cobranch`, on 8080, to the REST, GraphQL and Git servers' pods, for runs' API calls and checkouts ([Cobranch's jobs](cobranch-jobs.md)). The chart's own admits only the servers, the push worker, the mirror worker, the migrate Job and the maintenance CronJob to PostgreSQL |
+| `telemetry.metrics` | `exporter: prometheus`: every server, the push worker and the mirror worker serve their metrics at `/metrics` on port `metrics`, 9464 ([monitoring](#monitoring)) |
 
 ### Monitoring
 
 ```mermaid
 flowchart LR
   subgraph ns["namespace cobranch-app"]
-    S["REST, GraphQL, Auth, Admin and Git servers,<br/>push worker: /metrics on port metrics (9464)"]
+    S["REST, GraphQL, Auth, Admin and Git servers,<br/>push worker, mirror worker:<br/>/metrics on port metrics (9464)"]
     PM["PodMonitoring cobranch<br/>every 30 s"]
   end
   C["Managed Service for Prometheus<br/>collectors, namespace gmp-system"] -- "scrape, admitted by<br/>NetworkPolicy cobranch-metrics" --> S
@@ -101,7 +102,7 @@ flowchart LR
   A["infra's alert policies<br/>email the owner"] --> CM
 ```
 
-Cobranch exports its metrics through OpenTelemetry to whatever an operator runs ([Cobranch's monitoring](../../cobranch/designs/monitoring.md)); the hub takes them in Prometheus's format, since its cluster already runs Managed Service for Prometheus, which the GKE cluster turns on ([the cluster](../../infra/terraform/gcp.md)). PodMonitoring `cobranch` selects the release's pods and scrapes port `metrics`, which only the servers and the push worker declare, so the Console, the Back-office, PostgreSQL and the Jobs aren't scraped. The collectors write each series to Cloud Monitoring with the pod's `namespace`, `pod` and `container`, beside the workload's own `service_name`.
+Cobranch exports its metrics through OpenTelemetry to whatever an operator runs ([Cobranch's monitoring](../../cobranch/designs/monitoring.md)); the hub takes them in Prometheus's format, since its cluster already runs Managed Service for Prometheus, which the GKE cluster turns on ([the cluster](../../infra/terraform/gcp.md)). PodMonitoring `cobranch` selects the release's pods and scrapes port `metrics`, which only the servers, the push worker and the mirror worker declare, so the Console, the Back-office, PostgreSQL and the Jobs aren't scraped. The collectors write each series to Cloud Monitoring with the pod's `namespace`, `pod` and `container`, beside the workload's own `service_name`.
 
 | Shows | Dashboard `Cobranch` (Grafana, folder Hub), each from PromQL over namespace `cobranch-app` |
 | --- | --- |
@@ -156,3 +157,4 @@ What `infra` provides, the records `cobranch.app` and `git.cobranch.app`, cert-m
 7. Monitoring ([ENG-235](https://linear.app/arikkfir/issue/ENG-235)): Cobranch's metrics on its `main` ([cobranch#44](https://github.com/arikkfir-org/cobranch/pull/44)), then this repository's scrape, network admission and dashboard, which needs the chart's `telemetry.metrics`, and `infra`'s alert policies.
 8. `main`'s charts ([ENG-248](https://linear.app/arikkfir/issue/ENG-248)): Cobranch's pipeline `main` publishes them, and PostgreSQL's pod drops the labels that change with every chart ([cobranch#64](https://github.com/arikkfir-org/cobranch/pull/64)), which restarts PostgreSQL once on cobranch.app. Once `main` has published its first chart, this repository moves Application `cobranch-app` onto them; the switch rolls out the newest chart's commit, with no wait for images.
 9. This repository: the job controller's RBAC in AppProject `cobranch-app`, the policies that hold it and its job namespaces, and the `controller` and `jobs` values, once Cobranch's chart knows them ([Cobranch's jobs on the hub](cobranch-jobs.md)).
+10. Mirrors ([ENG-327](https://linear.app/arikkfir/issue/ENG-327)): Cobranch's chart takes `mirrorWorker` values first, this repository then places the worker here and in the previews, and the chart's workload follows, so that its pods never wait for a node.

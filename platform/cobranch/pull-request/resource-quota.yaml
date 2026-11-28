@@ -12,8 +12,8 @@ spec:
   hard:
     requests.cpu: "3"
     requests.memory: 4Gi
-    limits.memory: 16Gi
-    pods: "30"
+    limits.memory: 20Gi
+    pods: "36"
     persistentvolumeclaims: "1"
     requests.storage: 16Gi
     services.loadbalancers: "0"
