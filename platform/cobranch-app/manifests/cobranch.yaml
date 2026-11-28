@@ -143,6 +143,17 @@ spec:
               operator: Equal
               value: "true"
               effect: NoSchedule
+        # The mirror worker, which pushes repositories to the remotes they mirror to: the one workload here that
+        # connects to Git hosts, at public addresses only
+        # (https://docs.dev.kfirs.com/cobranch/designs/remote-mirrors.md).
+        mirrorWorker:
+          nodeSelector:
+            kfirs.com/pool: system
+          tolerations:
+            - key: components.gke.io/gke-managed-components
+              operator: Equal
+              value: "true"
+              effect: NoSchedule
         migrate:
           nodeSelector:
             kfirs.com/pool: system
@@ -159,8 +170,8 @@ spec:
               operator: Equal
               value: "true"
               effect: NoSchedule
-        # Every server and the push worker serve their metrics at /metrics on port metrics (9464), which PodMonitoring
-        # cobranch (pod-monitoring.yaml) scrapes into Cloud Monitoring through Managed Service for Prometheus.
+        # Every server, the push worker and the mirror worker serve their metrics at /metrics on port metrics (9464),
+        # which PodMonitoring cobranch (pod-monitoring.yaml) scrapes into Cloud Monitoring through Managed Service for Prometheus.
         telemetry:
           metrics:
             exporter: prometheus

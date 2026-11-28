@@ -27,7 +27,7 @@ flowchart LR
   App -- "source 1: Helm values" --> Chart
   App -- "source 2: kustomize" --> Extras
   App -- "source 3: kustomize, named after the head commit" --> Commit
-  App --> NS["namespace cobranch-pr-&lt;number&gt; on pool ci:<br/>Console, Back-office, servers, Git server, push worker,<br/>migrate Job and seeds, seed Job, maintenance CronJob, PostgreSQL"]
+  App --> NS["namespace cobranch-pr-&lt;number&gt; on pool ci:<br/>Console, Back-office, servers, Git server, push worker,<br/>mirror worker, migrate Job and seeds, seed Job, maintenance CronJob, PostgreSQL"]
   Reg -- "pulled by the nodes" --> NS
   Project -. "admits and holds" .-> NS
   GW --> NS
@@ -201,7 +201,7 @@ A preview made before this table held keeps the 1Gi database volume it started w
 
 - A preview runs a pull request's code on pool `ci`, beside other repositories' CI runs, as cobranch's CI already does there. Only a pull request that `cobranch`'s owner or Dependabot opens gets one: a fork's pull request runs nothing here, as Octomaton runs nothing for it in CI. A collaborator who isn't in the ApplicationSet's list gets no previews until added.
 - A preview's Git server faces the internet, and it runs the pull request's code, which could serve anything there: only the owner's and Dependabot's pull requests get a preview, and the route reaches no other workload.
-- A pull request whose chart predates cobranch's `seed.enabled` value, its `maintenance` values, `urls.auth` and `authServer`, `urls.admin`, `urls.backOffice`, `images.backOffice`, `adminServer` and `backOffice`, `secretsKey`, `urls.git`, `gitServer` and `pushWorker`, or `controller` and `jobs`, fails to render: the chart's values schema refuses unknown keys. So does one whose chart predates Git's packs in the database ([cobranch#38](https://github.com/arikkfir-org/cobranch/pull/38)), which required `blob.url`. Rebasing it on `main` fixes it; until then its Application shows the error and runs nothing.
+- A pull request whose chart predates cobranch's `seed.enabled` value, its `maintenance` values, `urls.auth` and `authServer`, `urls.admin`, `urls.backOffice`, `images.backOffice`, `adminServer` and `backOffice`, `secretsKey`, `urls.git`, `gitServer` and `pushWorker`, `controller` and `jobs`, or `mirrorWorker`, fails to render: the chart's values schema refuses unknown keys. So does one whose chart predates Git's packs in the database ([cobranch#38](https://github.com/arikkfir-org/cobranch/pull/38)), which required `blob.url`. Rebasing it on `main` fixes it; until then its Application shows the error and runs nothing.
 - A preview's pods receive the hub's session cookie, so a pull request's code could act as its visitor on the hub's tools until the session ends: the ApplicationSet previews only pull requests the owner or Dependabot opens. A preview can set a cookie for `cobranch.dev.kfirs.com`, which no Cobranch serves since the demo went; `cobranch.app` is on a domain of its own.
 - A commit whose migrate Job fails keeps failing on every retry (the Job is named by a hash of its spec); the next push recovers.
 - A commit whose images never come leaves Job `cobranch-recreate-database-<sha7>` waiting until its deadline, then failed: the preview keeps the last push's servers and database, and the next push recovers at once, ending that wait ([a newer push](#a-newer-push)). Deleting that Job by hand makes Argo CD create it again, which empties the database without migrating it again; the next push recovers.

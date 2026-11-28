@@ -1,5 +1,5 @@
 # Only Traefik reaches the Console, the Back-office and the servers (the routes' backends), the Git server included. The
-# chart's own policy admits only the servers, the push worker, the migrate Job and maintenance to PostgreSQL.
+# chart's own policy admits only the servers, the push worker, the mirror worker, the migrate Job and maintenance to PostgreSQL.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -58,7 +58,7 @@ spec:
         - protocol: TCP
           port: 8081
 ---
-# Only Managed Service for Prometheus's collectors (namespace gmp-system) reach the servers' and the push worker's
+# Only Managed Service for Prometheus's collectors (namespace gmp-system) reach the servers', the push worker's and the mirror worker's
 # metrics port, for PodMonitoring cobranch (pod-monitoring.yaml).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -75,7 +75,7 @@ spec:
     matchExpressions:
       - key: app.kubernetes.io/component
         operator: In
-        values: [rest-server, graphql-server, auth-server, admin-server, git-server, push-worker]
+        values: [rest-server, graphql-server, auth-server, admin-server, git-server, push-worker, mirror-worker]
   policyTypes:
     - Ingress
   ingress:
