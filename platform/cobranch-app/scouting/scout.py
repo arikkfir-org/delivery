@@ -15,9 +15,11 @@ from outside, through its REST and GraphQL APIs and its Git server, never its cl
   crawl                 Lists every organization, repository and ID that members' tokens read (COBRANCH_TOKEN_<ORG>
                         for each --org), and asks for each with no credential over REST, GraphQL and Git, or over REST
                         as a signed-in non-member (--visitor-token): it fails on any answer but 401 or 404, except
-                        what --public names, and on any ID of something private that a visitor's answer holds.
+                        what --public names or, with --public-as-marked, what members read as public, and on any ID
+                        of something private that a visitor's answer holds. The cluster runs it every hour.
 
-Only GET requests and the publication checks' POSTs: nothing else changes. Python's standard library alone.
+Only GET requests and the publication checks' POSTs: nothing else of cobranch.app changes. The cluster's crawl also
+writes its findings' count to Cloud Monitoring (--metric). Python's standard library alone.
 """
 
 import argparse
@@ -413,7 +415,12 @@ def crawl(args):
                         max_items=args.max_items, workers=args.workers)
         for template, paths in walker.walk().items():
             asked.extend((template, path, parent) for path, parent in paths)
-        walker.answer(f"/orgs/{org}")  # a public organization's own ID, which a visitor reads, is in no list
+        if walker.answer(f"/orgs/{org}") is None:  # also a public organization's own ID, which is in no list
+            # A key that no longer reads its organization (expired, revoked) lists nothing, and a crawl that asks
+            # nothing would report clean: it is a finding.
+            findings.append(f"{org}: its key reads nothing of it, so nothing was asked: renew the key")
+        if args.public_as_marked:
+            visibility.scopes |= set(marked_public(walker, org))
         visibility.learn(org, walker.answers)
         private_ids |= ids_outside(walker, visibility, visitor_templates)
         findings += crawl_git(org, walker, visibility) + crawl_graphql(org, visibility)
@@ -431,11 +438,14 @@ def crawl(args):
             findings += judge(path, status, body, template in visitor_templates and visibility.visible(path), private_ids)
     filled = {template for template, _, _ in asked}
     print(json.dumps({"asked": len(asked), "operations": len(templates), "operationsAsked": len(filled),
-                      "statuses": statuses, "privateIDs": len(private_ids), "findings": len(findings)}, sort_keys=True))
+                      "statuses": statuses, "privateIDs": len(private_ids), "public": sorted(visibility.scopes),
+                      "findings": len(findings)}, sort_keys=True))
     for template in sorted(set(templates) - filled):
-        print("   not asked, nothing listed fills it:", template, file=sys.stderr)
+        print("   not asked, nothing listed fills it:", template)
     for finding in findings:
         print("  ", finding)
+    if args.metric:
+        write_metric(args.metric, len(findings))
     return 1 if findings else 0
 
 
@@ -511,6 +521,17 @@ class Visibility:
         return readable
 
 
+def marked_public(walker, org):
+    """Marked_public names what members read as public in org: ORG once the organization is, and ORG/REPO for each of
+    its public repositories. A repository is public only in a public organization, and nothing is while the
+    installation forbids public access, when a visitor's 404 is what judge expects of it anyway."""
+    organization = walker.answer(f"/orgs/{org}")
+    if not isinstance(organization, dict) or organization.get("visibility") != "public":
+        return []
+    repositories = items_of(walker.answer(f"/orgs/{org}/repos"), "repositories")
+    return [org] + [f"{org}/{r['slug']}" for r in repositories if isinstance(r, dict) and r.get("visibility") == "public"]
+
+
 def ids_outside(walker, visibility, visitor_templates):
     """Ids_outside collects the IDs that members' answers hold of what a visitor may not read: every ID they hold, less
     those a visitor may read, in the answers of x-visitor operations that read something public."""
@@ -538,16 +559,16 @@ def judge(path, status, body, public, private_ids):
 
 
 def crawl_git(org, walker, visibility):
-    """Crawl_git lists each repository's refs with no credential: refused unless it is public."""
-    findings = []
+    """Crawl_git asks the Git server for each repository's refs with no credential, as git clone's first request
+    does: 401 or 404 unless the repository is public."""
+    findings, client = [], Client()
     for path, _, _ in walker.instances.get("/orgs/{org}/repos/{repo}", []):
         repo = path.rsplit("/", 1)[-1]
-        result = subprocess.run(["git", "-c", "credential.helper=", "ls-remote", f"{GIT_URL}/{org}/{repo}.git"],
-                                capture_output=True, text=True, env=git_env(None), check=False)
-        public = visibility.repo_public(org, repo)
-        refused = "could not read Username" in result.stderr or "Authentication failed" in result.stderr
-        if not public and (result.returncode == 0 or not refused):
-            findings.append(f"git ls-remote {org}/{repo}: exit {result.returncode}, not refused: {result.stderr.strip()[:200]}")
+        status, _, _ = client.request("GET", f"{GIT_URL}/{org}/{repo}.git/info/refs?service=git-upload-pack")
+        allowed = (200, 401, 404) if visibility.repo_public(org, repo) else (401, 404)
+        if status not in allowed:
+            findings.append(f"{status} git {org}/{repo}: a visitor lists its refs" if status == 200
+                            else f"{status} git {org}/{repo}: unexpected answer to a visitor")
     return findings
 
 
@@ -561,6 +582,31 @@ def crawl_graphql(org, visibility):
     if organization is not None and not visibility.org_public(org):
         return [f"graphql organization({org}): a visitor reads it"]
     return [] if status in (200, 401) else [f"graphql organization({org}): answered {status}"]
+
+
+def write_metric(metric_type, value):
+    """Write_metric records value as the newest point of Cloud Monitoring's metric metric_type, for the project the
+    pod runs in, as its Kubernetes ServiceAccount through Workload Identity: the cluster's crawl reports each run's
+    findings so that an alert fires on any, and on a run that never reports."""
+    def metadata(path):
+        req = urllib.request.Request("http://metadata.google.internal/computeMetadata/v1/" + path,
+                                     headers={"Metadata-Flavor": "Google"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return resp.read().decode()
+
+    project = metadata("project/project-id")
+    token = json.loads(metadata("instance/service-accounts/default/token"))["access_token"]
+    series = {"timeSeries": [{
+        "metric": {"type": metric_type},
+        "resource": {"type": "global", "labels": {"project_id": project}},
+        "points": [{"interval": {"endTime": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())},
+                    "value": {"int64Value": str(value)}}],
+    }]}
+    req = urllib.request.Request(f"https://monitoring.googleapis.com/v3/projects/{project}/timeSeries",
+                                 data=json.dumps(series).encode(), method="POST",
+                                 headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=30):
+        pass
 
 
 def require_env(name):
@@ -588,6 +634,9 @@ def main():
     crawling = commands.add_parser("crawl")
     crawling.add_argument("--org", action="append", required=True, help="an organization whose token lists its IDs")
     crawling.add_argument("--public", action="append", default=[], help="ORG or ORG/REPO, which visitors may read")
+    crawling.add_argument("--public-as-marked", action="store_true",
+                          help="also take as public what members read as public, as the cluster's crawl does")
+    crawling.add_argument("--metric", help="a Cloud Monitoring metric type to write the findings' count to, from GKE")
     crawling.add_argument("--save", help="a directory for the visitors' 200 answers, for scan.sh")
     crawling.add_argument("--max-items", type=int, default=1000, help="items of each list to ask for")
     crawling.add_argument("--pace", type=float, default=0.05, help="seconds each worker waits between requests")

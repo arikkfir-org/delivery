@@ -22,7 +22,7 @@ flowchart TD
   W -- "go" --> G["The owner allows public access in the Back-office<br/>and makes the organization public"]
   G --> V["Preview the repository as a visitor<br/>export --preview, scanned"]
   V --> GR["The owner makes the repository public"]
-  GR --> K["crawl --public, daily for a week, then with each release"]
+  GR --> K["the cluster's crawl, every hour:<br/>what members read as public may answer, nothing else"]
 ```
 
 ### The kit
@@ -33,10 +33,11 @@ flowchart TD
 | `scan.sh OUT` | gitleaks and trufflehog, each in its image pinned by digest, with no network and the export read-only, over every ref of each mirror and over the saved answers, logs included; reports in `OUT/reports`. trufflehog verifies nothing: every finding is rotated whether or not it still works, and verifying would send each candidate to its issuer |
 | `gitleaks.toml`, `trufflehog.yaml` | Each scanner's own rules, and Cobranch's tokens: `cbs_`, `cbk_`, `cbp_`, `cbr_`, `cba_` or `cbd_` and 49 base62 characters |
 | `scout.py check ORG REPO` | Starts Cobranch's publication checks of the organization's own content and of the repository, waits for their scans, and lists where each finding is, never its value; it passes only when both are cleared, clean and current, as turning public requires. Takes a token with `org.manage` and `repo.manage`. The checks are the product's gate too: neither turns public until its newest check is clean and current |
-| `scout.py crawl --org ORG…` | Lists every organization, repository and ID that each organization's token reads (`COBRANCH_TOKEN_<ORG>`), across every GET operation of the OpenAPI document, and asks for each with no credential, or as a signed-in non-member with `--visitor-token`; asks GraphQL for each organization and the Git server for each repository's refs with none. It fails on any answer but 401 or 404, except an operation marked `x-visitor` of what `--public` names, and on any ID of something private that a visitor's answer holds. What is public it reads per object: within a public organization, a public repository's, an issue of a public repository, an artifact of one with a public audience; the organization's lists of repositories, issues and artifacts hold only those for a visitor, so a private item's ID there is a finding |
+| `scout.py crawl --org ORG…` | Lists every organization, repository and ID that each organization's token reads (`COBRANCH_TOKEN_<ORG>`), across every GET operation of the OpenAPI document, and asks for each with no credential, or as a signed-in non-member with `--visitor-token`; asks GraphQL for each organization and the Git server for each repository's refs with none. It fails on any answer but 401 or 404, except an operation marked `x-visitor` of what `--public` names, or with `--public-as-marked` of what members read as public, and on any ID of something private that a visitor's answer holds. What is public it reads per object: within a public organization, a public repository's, an issue of a public repository, an artifact of one with a public audience; the organization's lists of repositories, issues and artifacts hold only those for a visitor, so a private item's ID there is a finding |
 | `write-up.md` | The template of the write-up the owner decides on |
+| `crawl.yaml`, `kustomization.yaml` | The hourly crawl in namespace `cobranch-app`, which `platform/cobranch-app/manifests` includes: [below](#the-hourly-crawl) |
 
-Everything reads cobranch.app from outside: no step touches its cluster or its database, and only the checks' starts write anything. The export is a secret itself: it lives in a private directory off shared storage, never in project files or a bucket, and is deleted once the owner decides.
+Everything reads cobranch.app as anyone outside does, through its Gateway: no step touches its pods or its database, and only the checks' starts write anything. The export is a secret itself: it lives in a private directory off shared storage, never in project files or a bucket, and is deleted once the owner decides.
 
 ### Scouting a repository
 
@@ -56,12 +57,27 @@ Everything reads cobranch.app from outside: no step touches its cluster or its d
 | Make the organization public | An Owner of it, from its Settings, once its own publication check is clean | A signed-out browser opens the organization with no repositories; `scout.py crawl --org ORG --public ORG` finds nothing |
 | Preview the repository | Whoever scouted it, with an Owner's token | `scout.py export --preview ORG REPO OUT2` and `scan.sh OUT2` find nothing the scouting didn't: what a visitor will read, through the same policies; the Console's preview of the repository shows the same pages |
 | Make the repository public | An Owner, from the repository's Settings, once its check is clean | A signed-out browser opens the repository; `git clone https://git.cobranch.app/ORG/REPO.git` works with no credential; `scout.py crawl --org ORG --public ORG/REPO` finds nothing |
-| Watch | The owner | The crawl runs daily for a week, then with each release of cobranch.app; the alerts below |
+| Watch | The owner | The hourly crawl, and the alerts below |
 | Roll back | The owner, in the Back-office | Forbidding public access makes every visitor's read answer 404 on the next request; Anonymous's grants stay, so allowing it again restores exactly what was public |
+
+### The hourly crawl
+
+```mermaid
+flowchart LR
+  C["CronJob cobranch-crawl<br/>every hour, at :23"] -- "read-only keys of<br/>cobranch and kfirs" --> L["lists every organization,<br/>repository and ID they read"]
+  L --> A["asks for each with no credential:<br/>REST, GraphQL, Git"]
+  A --> J{"what members read<br/>as public?"}
+  J -- "yes" --> OK1["may answer, holding<br/>no private ID"]
+  J -- "no" --> OK2["401 or 404, every time"]
+  A -- "findings' count" --> M[("Cloud Monitoring")]
+  M -- "any finding, or no run<br/>for three hours" --> F["Crawl failed<br/>emails the owner"]
+```
+
+Every hour, CronJob `cobranch-crawl` runs `scout.py crawl --org cobranch --org kfirs --public-as-marked` in namespace `cobranch-app`, from the ConfigMap that `kustomization.yaml` makes of `scout.py`: a release of cobranch.app that opens something private is caught within the hour, as is a change of what is public. It asks through cobranch.app's Gateway, as anyone does, never a Service, and takes as public only what members read marked public, so publishing a repository needs no change here. Its keys are read-only API keys of organizations `cobranch` and `kfirs`, which the owner makes in each with a custom role holding only `org.view`, `org.read`, `repo.read`, `issues.read` and `artifacts.read` ([the crawl's keys](../../infra/terraform/gcp.md#secret-manager)); it asks for what they read, so a key that can't list members, keys or secrets leaves those to the crawls a person runs with an Owner's key. A run asks about 3,000 requests in five minutes, some 650 a minute, under half the REST and GraphQL servers' busiest 15 minutes of the week before public access (1,430 a minute), and peaks at 33 MiB. Each run writes its findings' count to Cloud Monitoring as its ServiceAccount `cobranch-crawl`, through Workload Identity ([its grant](../../infra/terraform/gcp.md#iam)), and `infra`'s alert **Crawl failed**, which follows once runs have written the count, emails the owner on any finding, or when no run has reported for three hours, whatever stopped it: a run that finds something, or can't finish in 40 minutes, fails its Job with no retry, and its log names each finding. A key that no longer reads its organization, expired or revoked, is a finding too: it would list nothing, and a crawl that asks nothing reports clean.
 
 ### Alerts
 
-`infra`'s alert policies email the owner ([cobranch.app's monitoring](../../infra/designs/cobranch-app.md#monitoring)). Visitors' reads carry no mark of their own in Cobranch's metrics, so the alerts watch what shows: **Visitors limited**, the REST server's 429s, which only visitors get, and **Requests surge**, the REST and GraphQL servers' requests at twice their busiest 15 minutes before public access. Errors a visitor causes count in **Server errors**, with everyone's. Each email says how to stop public access at once.
+`infra`'s alert policies email the owner ([cobranch.app's monitoring](../../infra/designs/cobranch-app.md#monitoring)). Visitors' reads carry no mark of their own in Cobranch's metrics, so the alerts watch what shows: **Visitors limited**, the REST server's 429s, which only visitors get, and **Requests surge**, the REST and GraphQL servers' requests at twice their busiest 15 minutes before public access. Errors a visitor causes count in **Server errors**, with everyone's. **Crawl failed** is the hourly crawl finding something, or not reporting. Each email says how to stop public access at once.
 
 ## Decisions
 
@@ -73,12 +89,13 @@ Everything reads cobranch.app from outside: no step touches its cluster or its d
 | Both gitleaks and trufflehog, and the product's check | Each finds what the others miss: the check knows the organization's stored secrets' values, the scanners know hundreds of issuers' formats | One scanner alone |
 | The repository's preview between the organization's turn and the repository's | Cobranch previews a repository only once its organization is public. The member's export reads more than a visitor will, so its scan already covers every secret; the preview shows the policies hand a visitor what was scouted and no more | A preview before anything is allowed, which Cobranch refuses |
 | trufflehog without verification | Every finding is rotated anyway; verifying sends each candidate secret to its issuer | Verified findings only, which would leave a dead-looking but live credential |
+| The crawl runs every hour in the cluster | A release of cobranch.app is any merge to cobranch's main, several a day: an hourly crawl follows each within the hour with nothing to keep between runs, and a cluster's CronJob needs no session or person | A PostSync hook on Application `cobranch-app`, after each sync: a failed crawl would fail cobranch.app's sync and retry it, rolling out again. A session crawling daily: its keys can manage, and it follows no release. Crawling only when `/api/v1/version` changes: state to keep between runs, to save requests the servers don't miss |
 | The crawl fails on anything but 401 or 404 | A visitor's read of something private is a leak whatever its status; a 400 or a 500 shows an operation the crawl couldn't reach the gate of, which a person looks at | Counting only 200s |
 
 ## Security and failure modes
 
 - **The export holds secrets.** It is kept off shared storage, in a private directory of whoever runs it, and deleted after the decision. The reports redact gitleaks' matches; trufflehog's hold them, beside the export.
-- **The tokens.** A member's token reads every private row of its organization; the session keys that runs use live in Secret Manager ([Claude Code's cluster and docs access](../../tooling/designs/claude-code-cluster-access.md)). No step writes with them but the checks' starts.
+- **The tokens.** A member's token reads every private row of its organization; the session keys that runs use live in Secret Manager ([Claude Code's cluster and docs access](../../tooling/designs/claude-code-cluster-access.md)). No step writes with them but the checks' starts. The hourly crawl's keys read and change nothing else, and only its pod reads Secret `cobranch-crawl`; one that leaks reads what its role reads, until the owner deletes it in the Console.
 - **A secret printed transformed, or never stored.** The patterns may miss it: the residual risk that the person's reading covers.
 - **The crawl's own requests.** Once something is public, its answers draw on the crawler's address's allowance; it waits out each 429's `Retry-After`.
 - **Git over HTTPS isn't rate limited yet** ([ENG-346](https://linear.app/arikkfir/issue/ENG-346)): a visitor's clones of a public repository are bounded only by the Git server's capacity.
@@ -88,8 +105,9 @@ Everything reads cobranch.app from outside: no step touches its cluster or its d
 1. `delivery`: visitors' addresses as Traefik saw them, `visitors.trustedProxyCount: 1` ([delivery#130](https://github.com/arikkfir-org/delivery/pull/130)).
 2. `infra`: the alerts on visitors refused and requests surging ([infra#121](https://github.com/arikkfir-org/infra/pull/121)).
 3. This page and the kit ([delivery#131](https://github.com/arikkfir-org/delivery/pull/131)). A crawl with no credential over organizations `cobranch` and `kfirs` while public access is forbidden: every answer 401 or 404.
-4. The owner scouts the first repository with us, decides, allows public access in the Back-office, and publishes it.
+4. The hourly crawl: `infra` adds its keys' containers in Secret Manager and its ServiceAccount's grant to write metrics ([infra#122](https://github.com/arikkfir-org/infra/pull/122)); the owner makes a read-only API key in each of organizations `cobranch` and `kfirs` and adds their values ([manual steps](../../infra/designs/cobranch-app.md#manual-steps)); then CronJob `cobranch-crawl` here; then, once its runs have written the count, `infra`'s alert Crawl failed on it.
+5. The owner scouts the first repository with us, decides, allows public access in the Back-office, and publishes it.
 
 ## Open questions
 
-- Where the daily and per-release crawl runs once something is public: a CronJob here, which needs a read-only token of each organization it crawls in the cluster, or a session that runs it on each release.
+None.

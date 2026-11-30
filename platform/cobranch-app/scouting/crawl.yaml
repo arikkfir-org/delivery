@@ -1,0 +1,127 @@
+# The keys the hourly crawl lists organizations cobranch and kfirs with: read-only API keys the owner made in each, in
+# Secret Manager (infra's cobranch-app-crawl-cobranch-api-key and cobranch-app-crawl-kfirs-api-key). Only the crawl
+# reads the Secret.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: cobranch-crawl
+  namespace: cobranch-app
+spec:
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: gcp-secret-manager
+  target:
+    name: cobranch-crawl
+    creationPolicy: Owner
+  data:
+    - secretKey: cobranch
+      remoteRef:
+        key: cobranch-app-crawl-cobranch-api-key
+    - secretKey: kfirs
+      remoteRef:
+        key: cobranch-app-crawl-kfirs-api-key
+---
+# The crawl's identity, which writes its findings' count to Cloud Monitoring through Workload Identity (infra's
+# roles/monitoring.metricWriter to cobranch-app/cobranch-crawl). It calls no Kubernetes API.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cobranch-crawl
+  namespace: cobranch-app
+automountServiceAccountToken: false
+---
+# Every hour, the crawl lists everything those keys read and asks cobranch.app for each with no credential, over REST,
+# GraphQL and Git, as anyone outside would (through the Gateway, never a Service). What members read as public may
+# answer; anything else must be 401 or 404, and a public answer must hold no ID of something private. A release that
+# opens something private is caught within the hour: each run writes its findings' count to Cloud Monitoring, and
+# infra's alert on it emails the owner on any finding, or when no run has reported for three hours
+# (docs/delivery/designs/cobranch-app-public-access.md, "The hourly crawl"). One run asks about 3,000 requests in five
+# minutes and peaks at 33 MiB.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cobranch-crawl
+  namespace: cobranch-app
+  labels:
+    app.kubernetes.io/name: cobranch-crawl
+spec:
+  schedule: "23 * * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 900
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      # A failed run is a finding or a crawl that couldn't finish: either is the owner's to read, never retried away.
+      backoffLimit: 0
+      activeDeadlineSeconds: 2400
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: cobranch-crawl
+        spec:
+          restartPolicy: Never
+          serviceAccountName: cobranch-crawl
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          nodeSelector:
+            kfirs.com/pool: system
+          tolerations:
+            - key: components.gke.io/gke-managed-components
+              operator: Equal
+              value: "true"
+              effect: NoSchedule
+          containers:
+            - name: crawl
+              image: docker.io/library/python:3.15.2-alpine3.24@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd
+              command:
+                - python3
+                - -I
+                - /scout/scout.py
+                - crawl
+                - --org
+                - cobranch
+                - --org
+                - kfirs
+                - --public-as-marked
+                - --metric
+                - custom.googleapis.com/cobranch_app/crawl_findings
+              env:
+                - name: PYTHONDONTWRITEBYTECODE
+                  value: "1"
+                - name: COBRANCH_TOKEN_COBRANCH
+                  valueFrom:
+                    secretKeyRef:
+                      name: cobranch-crawl
+                      key: cobranch
+                - name: COBRANCH_TOKEN_KFIRS
+                  valueFrom:
+                    secretKeyRef:
+                      name: cobranch-crawl
+                      key: kfirs
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  memory: 128Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              volumeMounts:
+                - name: scout
+                  mountPath: /scout
+                  readOnly: true
+          volumes:
+            - name: scout
+              configMap:
+                name: cobranch-crawl

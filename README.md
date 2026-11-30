@@ -15,7 +15,7 @@ pages, which this repository links. A change that needs a new or different value
 apps/<component>.yaml                One Argo CD Application per component (synced by the root Application)
 platform/<component>/values.yaml     Helm values, for chart-based components
 platform/<component>/manifests/      Plain manifests with a kustomization.yaml, where needed
-platform/cobranch-app/scouting/      cobranch.app's scouting kit for public access, run by hand from outside, never synced
+platform/cobranch-app/scouting/      cobranch.app's scouting kit for public access, run by hand, and its hourly crawl (crawl.yaml)
 .octomaton.yaml, .tekton/          CI for this repository (run by Octomaton on Tekton)
 ```
 

@@ -1,0 +1,15 @@
+# The crawl that runs every hour in namespace cobranch-app (crawl.yaml), with scout.py as its ConfigMap, which
+# platform/cobranch-app/manifests includes. The rest of this directory is the kit a person runs by hand
+# (docs/delivery/designs/cobranch-app-public-access.md).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - crawl.yaml
+configMapGenerator:
+  - name: cobranch-crawl
+    namespace: cobranch-app
+    files:
+      - scout.py
+    options:
+      labels:
+        app.kubernetes.io/name: cobranch-crawl
