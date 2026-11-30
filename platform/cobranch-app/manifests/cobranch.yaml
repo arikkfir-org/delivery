@@ -58,6 +58,14 @@ spec:
               kind: Gateway
               namespace: traefik
               name: cobranch-app
+        # Visitors, callers who hold nothing of their own where they read a public organization or repository, keep the
+        # chart's limits per address and replica. Traefik is the one proxy in front of the REST and GraphQL servers, and
+        # sees the caller's own address, since the passthrough load balancer before it keeps it
+        # (externalTrafficPolicy: Local): it appends that address to X-Forwarded-For, and the servers read it there.
+        # Nothing is public until the administrator allows public access in the Back-office
+        # (docs/delivery/designs/cobranch-app.md, "Public access").
+        visitors:
+          trustedProxyCount: 1
         # Sign-in with Google, through the Google OAuth client the owner made by hand in Google Cloud project arikkfir,
         # its redirect URI https://cobranch.app/auth/callback (infra's docs/infra/designs/cobranch-app.md). Its secret
         # comes from google-secret.yaml. Sign-up and self-serve organizations are the Back-office's to set (anyone and
