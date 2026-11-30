@@ -408,7 +408,7 @@ def crawl(args):
     templates = [t for t, _ in operations if t.startswith("/orgs/{org}")]
     visitor_token = require_env(args.visitor_token) if args.visitor_token else None
     anonymous = Client(token=visitor_token, pace=args.pace)
-    findings, statuses, private_ids, asked = [], {}, set(), []
+    findings, statuses, private_ids, public_ids, asked = [], {}, set(), set(), []
     visibility = Visibility(args.public)
     for org in args.org:
         walker = Walker(Client(token=require_env("COBRANCH_TOKEN_" + re.sub(r"\W", "_", org).upper())), templates, [org],
@@ -422,8 +422,11 @@ def crawl(args):
         if args.public_as_marked:
             visibility.scopes |= set(marked_public(walker, org))
         visibility.learn(org, walker.answers)
-        private_ids |= ids_outside(walker, visibility, visitor_templates)
+        private, public = ids_split(walker, visibility, visitor_templates)
+        private_ids, public_ids = private_ids | private, public_ids | public
         findings += crawl_git(org, walker, visibility) + crawl_graphql(org, visibility)
+
+    private_ids -= public_ids
 
     def ask(entry):
         template, path, parent = entry
@@ -524,7 +527,10 @@ class Visibility:
 def marked_public(walker, org):
     """Marked_public names what members read as public in org: ORG once the organization is, and ORG/REPO for each of
     its public repositories. A repository is public only in a public organization, and nothing is while the
-    installation forbids public access, when a visitor's 404 is what judge expects of it anyway."""
+    installation forbids public access, though they stay marked: judge then expects a visitor's 401 or 404 of them."""
+    installation = walker.client.get_json("/installation")
+    if not isinstance(installation, dict) or installation.get("publicAccess") != "allowed":
+        return []  # an organization stays marked public while the installation forbids it, and must answer 404
     organization = walker.answer(f"/orgs/{org}")
     if not isinstance(organization, dict) or organization.get("visibility") != "public":
         return []
@@ -532,9 +538,10 @@ def marked_public(walker, org):
     return [org] + [f"{org}/{r['slug']}" for r in repositories if isinstance(r, dict) and r.get("visibility") == "public"]
 
 
-def ids_outside(walker, visibility, visitor_templates):
-    """Ids_outside collects the IDs that members' answers hold of what a visitor may not read: every ID they hold, less
-    those a visitor may read, in the answers of x-visitor operations that read something public."""
+def ids_split(walker, visibility, visitor_templates):
+    """Ids_split collects the IDs that members' answers hold, and those of them a visitor may read: the IDs in the
+    answers of x-visitor operations that read something public. An ID is private only if no organization's answers
+    make it public: one person's ID is in a private repository of one organization and a public one of another."""
     template_of = {path: template for template, instances in walker.instances.items() for path, _, _ in instances}
     private, public = set(), set()
     for key, document in walker.answers.items():
@@ -544,7 +551,7 @@ def ids_outside(walker, visibility, visitor_templates):
         private |= set(UUID.findall(json.dumps(document)))
         if template_of.get(path) in visitor_templates and visibility.visible(path):
             public |= visibility.readable_ids(path, document)
-    return private - public
+    return private, public
 
 
 def judge(path, status, body, public, private_ids):
