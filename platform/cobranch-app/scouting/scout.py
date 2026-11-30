@@ -7,8 +7,8 @@ from outside, through its REST and GraphQL APIs and its Git server, never its cl
 
   export ORG REPO OUT   Saves every answer a visitor would read of ORG and REPO, walking the operations Cobranch's
                         OpenAPI document marks x-visitor, as a member reads them, or with --preview as a visitor will,
-                        and mirrors REPO's Git history, for scan.sh. Takes COBRANCH_TOKEN: a member's, with repo.read,
-                        issues.read, artifacts.read and secrets.manage, and fails on any answer it may not read; one
+                        and mirrors REPO's Git history, for scan.sh. Takes COBRANCH_TOKEN: a member's, with org.read,
+                        repo.read, issues.read, artifacts.read and secrets.manage, and fails on any answer it may not read; one
                         that may make REPO public for --preview, which Cobranch refuses until ORG is public.
   check ORG REPO        Runs Cobranch's own publication checks of ORG and REPO, and lists where they found something.
                         Takes COBRANCH_TOKEN with org.manage and repo.manage.
@@ -346,8 +346,9 @@ def export(args):
         counts[status] = counts.get(status, 0) + 1
     mirror(args.org, args.repo, token, args.out)
     print(json.dumps({"answers": counts, "out": args.out}, sort_keys=True))
-    # 401 or 403 is an answer the token may not read, so the export holds less than a visitor will: artifacts take
-    # artifacts.read and the secrets lists secrets.manage, beside repo.read and issues.read.
+    # 401 or 403 is an answer the token may not read, so the export holds less than a visitor will: the organization
+    # and its lists take org.view, which a token holds with org.read, artifacts take artifacts.read and the secrets
+    # lists secrets.manage, beside repo.read and issues.read.
     refused = counts.get(401, 0) + counts.get(403, 0)
     if refused:
         print(f"{refused} answers refused the token: give it what it lacks and export again", file=sys.stderr)
@@ -412,6 +413,7 @@ def crawl(args):
                         max_items=args.max_items, workers=args.workers)
         for template, paths in walker.walk().items():
             asked.extend((template, path, parent) for path, parent in paths)
+        walker.answer(f"/orgs/{org}")  # a public organization's own ID, which a visitor reads, is in no list
         visibility.learn(org, walker.answers)
         private_ids |= ids_outside(walker, visibility, visitor_templates)
         findings += crawl_git(org, walker, visibility) + crawl_graphql(org, visibility)
@@ -493,8 +495,10 @@ class Visibility:
 
     def readable_ids(self, path, document):
         """Readable_ids are the IDs a visitor may read in a member's answer of a public path: all of them, but of the
-        organization's lists of repositories, issues and artifacts, which hold private items for a member, only the
-        public items'."""
+        organization itself only its own, since its settings (membershipRoleID) are left out for a visitor, and of its
+        lists of repositories, issues and artifacts, which hold private items for a member, only the public items'."""
+        if re.fullmatch(r"/orgs/[^/]+", path):
+            return {document["id"]} if isinstance(document, dict) and document.get("id") else set()
         match = re.fullmatch(r"/orgs/([^/]+)/(repos|issues|artifacts)", path)
         if not match:
             return set(UUID.findall(json.dumps(document)))
