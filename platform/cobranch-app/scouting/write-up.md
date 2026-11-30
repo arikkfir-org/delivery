@@ -69,9 +69,19 @@ container, the issue or the comment: never the value. A false positive says why 
 
 ## Rehearsal
 
-- Preview as a visitor (`scout.py export --preview`, once the organization is public), scanned: `<findings>`.
-- Crawl with no credential (`scout.py crawl --public <org>/<repo>`): `<asked>` asked, statuses `<…>`, findings `<none, or each>`.
+With public access still forbidden, before the decision.
+
+- Crawl with no credential (`scout.py crawl --org <org>`, no `--public`): `<asked>` asked, statuses `<…>`, findings `<none, or each>`.
 - Agents' tasks, private conversations, rendered manifests, members, API keys, secrets, mirrors, spend and settings answer 401 or 404: `<yes, or what didn't>`.
+
+## Going live
+
+Filled as the owner goes live, after a go.
+
+- Organization public, then crawl `scout.py crawl --org <org> --public <org>`: `<findings>`.
+- Preview of the repository as a visitor (`scout.py export --preview`, possible once the organization is public), scanned: `<findings>`.
+- Repository public, then crawl `scout.py crawl --org <org> --public <org>/<repo>`: `<asked>` asked, statuses `<…>`, findings `<none, or each>`.
+- Public access forbidden for a moment in the Back-office: every visitor's read answered 404 on the next request: `<yes, or what didn't>`.
 
 ## Open risks
 

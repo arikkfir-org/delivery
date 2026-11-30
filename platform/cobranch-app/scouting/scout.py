@@ -7,9 +7,9 @@ from outside, through its REST and GraphQL APIs and its Git server, never its cl
 
   export ORG REPO OUT   Saves every answer a visitor would read of ORG and REPO, walking the operations Cobranch's
                         OpenAPI document marks x-visitor, as a member reads them, or with --preview as a visitor will,
-                        and mirrors REPO's Git history, for scan.sh. Takes COBRANCH_TOKEN: a member's, with repo.read and
-                        issues.read; one that may make REPO public for --preview, which Cobranch refuses until ORG is
-                        public.
+                        and mirrors REPO's Git history, for scan.sh. Takes COBRANCH_TOKEN: a member's, with repo.read,
+                        issues.read, artifacts.read and secrets.manage, and fails on any answer it may not read; one
+                        that may make REPO public for --preview, which Cobranch refuses until ORG is public.
   check ORG REPO        Runs Cobranch's own publication checks of ORG and REPO, and lists where they found something.
                         Takes COBRANCH_TOKEN with org.manage and repo.manage.
   crawl                 Lists every organization, repository and ID that members' tokens read (COBRANCH_TOKEN_<ORG>
@@ -343,9 +343,15 @@ def export(args):
     for path in (f"/orgs/{args.org}/secrets", f"/orgs/{args.org}/repos/{args.repo}/secrets"):
         status, _, body = Client(token=token).get(path)
         save(args.out, path, None, status, body, section="secrets")
+        counts[status] = counts.get(status, 0) + 1
     mirror(args.org, args.repo, token, args.out)
     print(json.dumps({"answers": counts, "out": args.out}, sort_keys=True))
-    return 0
+    # 401 or 403 is an answer the token may not read, so the export holds less than a visitor will: artifacts take
+    # artifacts.read and the secrets lists secrets.manage, beside repo.read and issues.read.
+    refused = counts.get(401, 0) + counts.get(403, 0)
+    if refused:
+        print(f"{refused} answers refused the token: give it what it lacks and export again", file=sys.stderr)
+    return 1 if refused else 0
 
 
 def check(args):
@@ -377,9 +383,11 @@ def wait_for(client, path, timeout):
 
 
 def report_findings(path, report):
-    """Report_findings prints a check's counts and where each open finding is, never a value; true when clean."""
+    """Report_findings prints a check's counts and where each open finding is, never a value; true when cleared: clean
+    and current, which turning public requires."""
     found = report["check"]
-    print(json.dumps({k: found.get(k) for k in ("id", "state", "reason", "clean", "findingCount", "openFindingCount",
+    print(json.dumps({k: found.get(k) for k in ("id", "state", "reason", "clean", "stale", "cleared", "findingCount",
+                                                 "openFindingCount",
                                                  "commitCount", "fileCount", "logCount", "skippedLogCount", "issueCount",
                                                  "commentCount", "searchedSecretCount", "unsearchedSecretCount",
                                                  "truncated")}, sort_keys=True), "<-", path)
@@ -387,7 +395,7 @@ def report_findings(path, report):
         where = {k: finding.get(k) for k in ("kind", "rule", "secretName", "object", "objectNumber", "objectID", "field",
                                              "path", "line", "commitSHA", "objectSHA", "occurrenceCount", "decision")}
         print("  ", json.dumps({k: v for k, v in where.items() if v not in (None, "")}, sort_keys=True))
-    return found.get("state") == "done" and bool(found.get("clean"))
+    return found.get("state") == "done" and bool(found.get("cleared"))
 
 
 def crawl(args):
@@ -398,13 +406,15 @@ def crawl(args):
     visitor_token = require_env(args.visitor_token) if args.visitor_token else None
     anonymous = Client(token=visitor_token, pace=args.pace)
     findings, statuses, private_ids, asked = [], {}, set(), []
+    visibility = Visibility(args.public)
     for org in args.org:
         walker = Walker(Client(token=require_env("COBRANCH_TOKEN_" + re.sub(r"\W", "_", org).upper())), templates, [org],
                         max_items=args.max_items, workers=args.workers)
         for template, paths in walker.walk().items():
             asked.extend((template, path, parent) for path, parent in paths)
-        private_ids |= ids_outside(walker.answers, args.public)
-        findings += crawl_git(org, walker, args.public) + crawl_graphql(org, args.public)
+        visibility.learn(org, walker.answers)
+        private_ids |= ids_outside(walker, visibility, visitor_templates)
+        findings += crawl_git(org, walker, visibility) + crawl_graphql(org, visibility)
 
     def ask(entry):
         template, path, parent = entry
@@ -416,8 +426,7 @@ def crawl(args):
             statuses[status] = statuses.get(status, 0) + 1
             if args.save and status == 200:
                 save(args.save, path, None, status, body)
-            findings += judge(path, status, body, is_public(path, args.public) and template in visitor_templates,
-                              private_ids)
+            findings += judge(path, status, body, template in visitor_templates and visibility.visible(path), private_ids)
     filled = {template for template, _, _ in asked}
     print(json.dumps({"asked": len(asked), "operations": len(templates), "operationsAsked": len(filled),
                       "statuses": statuses, "privateIDs": len(private_ids), "findings": len(findings)}, sort_keys=True))
@@ -428,26 +437,88 @@ def crawl(args):
     return 1 if findings else 0
 
 
-def is_public(path, public_scopes):
-    """Is_public reports whether path reads an organization or a repository that --public names: ORG names an
-    organization, ORG/REPO a repository and its organization."""
-    match = re.match(r"^/orgs/([^/?]+)(?:/repos/([^/?]+))?", path)
-    if not match:
-        return False
-    org, repo = match.group(1), match.group(2)
-    for scope in public_scopes:
-        scope_org, _, scope_repo = scope.partition("/")
-        if org == scope_org and (repo is None or repo == scope_repo):
-            return True
-    return False
+class Visibility:
+    """Visibility answers what a visitor may read, from the organizations and repositories named public (ORG names an
+    organization, ORG/REPO a repository and its organization) and what members' answers say of each organization's
+    issues and artifacts: an issue is public with its repository, an artifact with its repository and its public
+    audience. The organization's own lists are public with it, but hold only what is public to a visitor."""
+
+    def __init__(self, scopes):
+        self.scopes = set(scopes)
+        self.issue_repos = {}
+        self.artifacts = {}
+
+    def learn(self, org, answers):
+        """Learn notes the repository of each issue and the repository and public audience of each artifact that
+        members' answers of org list."""
+        for key, document in answers.items():
+            path = key.split("?", 1)[0]
+            if re.fullmatch(rf"/orgs/{re.escape(org)}/issues(/\d+)?", path):
+                for issue in items_of(document, "issues") if path.endswith("/issues") else [document]:
+                    if isinstance(issue, dict) and issue.get("number") is not None:
+                        self.issue_repos[(org, str(issue["number"]))] = (issue.get("repository") or {}).get("slug")
+            if re.fullmatch(rf"/orgs/{re.escape(org)}/artifacts(/[^/]+)?", path):
+                for artifact in items_of(document, "artifacts") if path.endswith("/artifacts") else [document]:
+                    if isinstance(artifact, dict) and artifact.get("id"):
+                        self.artifacts[(org, artifact["id"])] = (artifact.get("publicAccess"),
+                                                                 (artifact.get("repository") or {}).get("slug"))
+
+    def org_public(self, org):
+        """Org_public reports whether org is named public, itself or through one of its repositories."""
+        return any(scope.partition("/")[0] == org for scope in self.scopes)
+
+    def repo_public(self, org, repo):
+        """Repo_public reports whether org's repository repo is named public."""
+        return repo is not None and f"{org}/{repo}" in self.scopes
+
+    def visible(self, path):
+        """Visible reports whether path reads something public: within a public organization, a public repository's,
+        a public repository's issue, or an artifact of a public repository with a public audience, or the
+        organization itself and its lists. Whether a visitor may ask for it at all is the operation's x-visitor."""
+        match = re.match(r"^/orgs/([^/?]+)(/[^?]*)?", path)
+        if not match or not self.org_public(match.group(1)):
+            return False
+        org, rest = match.group(1), match.group(2) or ""
+        repo = re.match(r"^/repos/([^/]+)", rest)
+        if repo:
+            return self.repo_public(org, repo.group(1))
+        issue = re.match(r"^/issues/(\d+)", rest)
+        if issue:
+            return self.repo_public(org, self.issue_repos.get((org, issue.group(1))))
+        artifact = re.match(r"^/artifacts/([^/]+)", rest)
+        if artifact:
+            public_access, repo_slug = self.artifacts.get((org, artifact.group(1)), (None, None))
+            return public_access == "view" and self.repo_public(org, repo_slug)
+        return True
+
+    def readable_ids(self, path, document):
+        """Readable_ids are the IDs a visitor may read in a member's answer of a public path: all of them, but of the
+        organization's lists of repositories, issues and artifacts, which hold private items for a member, only the
+        public items'."""
+        match = re.fullmatch(r"/orgs/([^/]+)/(repos|issues|artifacts)", path)
+        if not match:
+            return set(UUID.findall(json.dumps(document)))
+        org, collection = match.groups()
+        field = {"repos": "slug", "issues": "number", "artifacts": "id"}[collection]
+        readable = set()
+        for item in items_of(document, "repositories" if collection == "repos" else collection):
+            if isinstance(item, dict) and self.visible(f"/orgs/{org}/{collection}/{item.get(field)}"):
+                readable |= set(UUID.findall(json.dumps(item)))
+        return readable
 
 
-def ids_outside(answers, public_scopes):
-    """Ids_outside collects the IDs that members' answers about anything private hold, minus those public ones hold."""
+def ids_outside(walker, visibility, visitor_templates):
+    """Ids_outside collects the IDs that members' answers hold of what a visitor may not read: every ID they hold, less
+    those a visitor may read, in the answers of x-visitor operations that read something public."""
+    template_of = {path: template for template, instances in walker.instances.items() for path, _, _ in instances}
     private, public = set(), set()
-    for key, document in answers.items():
-        found = set(UUID.findall(json.dumps(document))) if document is not None else set()
-        (public if is_public(key.split("?", 1)[0], public_scopes) else private).update(found)
+    for key, document in walker.answers.items():
+        if document is None:
+            continue
+        path = key.split("?", 1)[0]
+        private |= set(UUID.findall(json.dumps(document)))
+        if template_of.get(path) in visitor_templates and visibility.visible(path):
+            public |= visibility.readable_ids(path, document)
     return private - public
 
 
@@ -462,28 +533,28 @@ def judge(path, status, body, public, private_ids):
     return [f"{status} {path}: unexpected answer to a visitor"]
 
 
-def crawl_git(org, walker, public_scopes):
+def crawl_git(org, walker, visibility):
     """Crawl_git lists each repository's refs with no credential: refused unless it is public."""
     findings = []
     for path, _, _ in walker.instances.get("/orgs/{org}/repos/{repo}", []):
         repo = path.rsplit("/", 1)[-1]
         result = subprocess.run(["git", "-c", "credential.helper=", "ls-remote", f"{GIT_URL}/{org}/{repo}.git"],
                                 capture_output=True, text=True, env=git_env(None), check=False)
-        public = is_public(f"/orgs/{org}/repos/{repo}", public_scopes)
+        public = visibility.repo_public(org, repo)
         refused = "could not read Username" in result.stderr or "Authentication failed" in result.stderr
         if not public and (result.returncode == 0 or not refused):
             findings.append(f"git ls-remote {org}/{repo}: exit {result.returncode}, not refused: {result.stderr.strip()[:200]}")
     return findings
 
 
-def crawl_graphql(org, public_scopes):
+def crawl_graphql(org, visibility):
     """Crawl_graphql asks GraphQL for the organization with no credential: null unless it is public."""
     query = json.dumps({"query": "query($slug: String!) { organization(slug: $slug) { id slug } }",
                         "variables": {"slug": org}}).encode()
     status, _, body = Client().request("POST", BASE_URL + "/graphql", query, "application/json")
     answer = json.loads(body) if status == 200 else {}
     organization = (answer.get("data") or {}).get("organization")
-    if organization is not None and not is_public(f"/orgs/{org}", public_scopes):
+    if organization is not None and not visibility.org_public(org):
         return [f"graphql organization({org}): a visitor reads it"]
     return [] if status in (200, 401) else [f"graphql organization({org}): answered {status}"]
 
