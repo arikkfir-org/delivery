@@ -1,0 +1,13 @@
+# gitleaks' configuration for cobranch.app's scouting (https://docs.dev.kfirs.com/delivery/designs/cobranch-app-public-access.md):
+# gitleaks' own rules, and Cobranch's tokens, whose prefix says what each is: a session's (cbs_), an API key's (cbk_), a
+# personal token (cbp_), a run's (cbr_), an agent task's (cba_) or a delivery's (cbd_), each 49 base62 characters after it.
+title = "cobranch.app scouting"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "cobranch-token"
+description = "A Cobranch token"
+regex = '''\bcb[skprad]_[0-9A-Za-z]{49}\b'''
+keywords = ["cbs_", "cbk_", "cbp_", "cbr_", "cba_", "cbd_"]

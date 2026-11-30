@@ -1,0 +1,14 @@
+# trufflehog's configuration for cobranch.app's scouting
+# (https://docs.dev.kfirs.com/delivery/designs/cobranch-app-public-access.md): its own detectors, and Cobranch's tokens,
+# as gitleaks.toml has them.
+detectors:
+  - name: cobranch-token
+    keywords:
+      - cbs_
+      - cbk_
+      - cbp_
+      - cbr_
+      - cba_
+      - cbd_
+    regex:
+      token: '\bcb[skprad]_[0-9A-Za-z]{49}\b'
