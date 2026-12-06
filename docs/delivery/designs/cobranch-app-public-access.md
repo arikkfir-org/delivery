@@ -1,10 +1,10 @@
 # Public access on cobranch.app
 
-**Decision**: cobranch.app lets visitors read the organizations and repositories their Owners make public once the owner, its administrator, allows public access in the Back-office, and not before the data each one would publish has been scouted for secrets. The scouting runs from outside, through cobranch.app's APIs and Git server, with a kit kept in `platform/cobranch-app/scouting/`: an export of everything a visitor would read, two scanners over it and over the Git history, Cobranch's own publication check, a person's reading, and a crawl that asks for everything private with no credential and must be refused each time. Alerts tell the owner when visitors are refused or requests surge. Cobranch's side is the product's ([public access](../../cobranch/designs/public-access.md)); this page is one installation's. Linear: [ENG-345](https://linear.app/arikkfir/issue/ENG-345).
+**Decision**: cobranch.app lets visitors read the organizations and repositories their Owners make public, since the owner, its administrator, allowed public access in the Back-office on 2026-12-06. Before that the owner scanned what would turn public, once, with Cobranch's own publication check, and made organization `cobranch` and repository `website` public. Nothing about going live is automated or repeated: no crawl runs, and no alert watches visitors' traffic (owner, 2026-11-30 and 2026-12-06). The kit in `platform/cobranch-app/scouting/` stays for a deeper scouting of a repository from outside, when someone wants one: an export of everything a visitor would read, two scanners over it and over the Git history, the publication check, and a crawl that asks for everything private with no credential. Cobranch's side is the product's ([public access](../../cobranch/designs/public-access.md)); this page is one installation's. Linear: [ENG-345](https://linear.app/arikkfir/issue/ENG-345).
 
 ## Why
 
-cobranch.app has run private since 2026-11-01, and everything in it was written by people and agents who knew that: logs, issues, chats and history may hold what nobody meant to publish. Cobranch's publication check finds credential patterns and the values of the secrets an organization stores, but not a credential it never stored, nor one printed transformed, so outside scanners and a person cover the rest. Once something is public, a visitor's every read must stay inside it, which only a crawl over everything else can show.
+cobranch.app has run private since 2026-11-01, and everything in it was written by people and agents who knew that: logs, issues, chats and history may hold what nobody meant to publish. Cobranch's publication check finds credential patterns and the values of the secrets an organization stores, but not a credential it never stored, nor one printed transformed, so outside scanners and a person cover the rest. The owner chose the publication check alone for going live, once, and keeps the rest for when a repository calls for it.
 
 ## Design
 
@@ -22,7 +22,6 @@ flowchart TD
   W -- "go" --> G["The owner allows public access in the Back-office<br/>and makes the organization public"]
   G --> V["Preview the repository as a visitor<br/>export --preview, scanned"]
   V --> GR["The owner makes the repository public"]
-  GR --> K["crawl --public, daily for a week, then with each release"]
 ```
 
 ### The kit
@@ -40,6 +39,8 @@ Everything reads cobranch.app from outside: no step touches its cluster or its d
 
 ### Scouting a repository
 
+Optional: going live needs only the publication check, which turning public waits for anyway. The whole scouting is for a repository whose history or logs someone wants searched by outside scanners and read by a person too.
+
 1. **The list.** The owner names the organization and the repository. The organization's own content, its slug and name, turns public with it; its other repositories stay private.
 2. **Export**, as a member: `COBRANCH_TOKEN=… scout.py export ORG REPO OUT`.
 3. **Scan and check**: `scan.sh OUT`, and `COBRANCH_TOKEN=… scout.py check ORG REPO` with a token that may manage both.
@@ -50,18 +51,17 @@ Everything reads cobranch.app from outside: no step touches its cluster or its d
 
 ### Going live
 
+How organization `cobranch` and repository `website` turned public on 2026-12-06, and how the next one does.
+
 | Step | Who | What they see |
 | --- | --- | --- |
+| Scan, once | An Owner, on the organization's and the repository's Settings · Publication pages | Both publication checks clean |
 | Allow public access | The owner, in the Back-office's settings | `GET /api/v1/installation` answers `{"publicAccess": "allowed"}` to a signed-in caller; nothing is public yet |
-| Make the organization public | An Owner of it, from its Settings, once its own publication check is clean | A signed-out browser opens the organization with no repositories; `scout.py crawl --org ORG --public ORG` finds nothing |
-| Preview the repository | Whoever scouted it, with an Owner's token | `scout.py export --preview ORG REPO OUT2` and `scan.sh OUT2` find nothing the scouting didn't: what a visitor will read, through the same policies; the Console's preview of the repository shows the same pages |
-| Make the repository public | An Owner, from the repository's Settings, once its check is clean | A signed-out browser opens the repository; `git clone https://git.cobranch.app/ORG/REPO.git` works with no credential; `scout.py crawl --org ORG --public ORG/REPO` finds nothing |
-| Watch | The owner | The crawl runs daily for a week, then with each release of cobranch.app; the alerts below |
+| Make the organization public | An Owner of it, from its Settings | A signed-out browser opens the organization with no repositories |
+| Make the repository public | An Owner, from the repository's Settings | A signed-out browser opens the repository; `git clone https://git.cobranch.app/ORG/REPO.git` works with no credential |
 | Roll back | The owner, in the Back-office | Forbidding public access makes every visitor's read answer 404 on the next request; Anonymous's grants stay, so allowing it again restores exactly what was public |
 
-### Alerts
-
-`infra`'s alert policies email the owner ([cobranch.app's monitoring](../../infra/designs/cobranch-app.md#monitoring)). Visitors' reads carry no mark of their own in Cobranch's metrics, so the alerts watch what shows: **Visitors limited**, the REST server's 429s, which only visitors get, and **Requests surge**, the REST and GraphQL servers' requests at twice their busiest 15 minutes before public access. Errors a visitor causes count in **Server errors**, with everyone's. Each email says how to stop public access at once.
+Nothing runs afterwards. What holds visitors is the product's: each REST and GraphQL replica keeps an address to 300 requests and 30 costly reads a minute ([hosting cobranch.app](cobranch-app.md#public-access)).
 
 ## Decisions
 
@@ -86,10 +86,10 @@ Everything reads cobranch.app from outside: no step touches its cluster or its d
 ## Rollout
 
 1. `delivery`: visitors' addresses as Traefik saw them, `visitors.trustedProxyCount: 1` ([delivery#130](https://github.com/arikkfir-org/delivery/pull/130)).
-2. `infra`: the alerts on visitors refused and requests surging ([infra#121](https://github.com/arikkfir-org/infra/pull/121)).
-3. This page and the kit ([delivery#131](https://github.com/arikkfir-org/delivery/pull/131)). A crawl with no credential over organizations `cobranch` and `kfirs` while public access is forbidden: every answer 401 or 404.
-4. The owner scouts the first repository with us, decides, allows public access in the Back-office, and publishes it.
+2. This page and the kit ([delivery#131](https://github.com/arikkfir-org/delivery/pull/131)).
+3. `infra` alerted on visitors refused and requests surging ([infra#121](https://github.com/arikkfir-org/infra/pull/121)); the owner never asked for the alerts, and [infra#124](https://github.com/arikkfir-org/infra/pull/124) removes them.
+4. On 2026-12-06 the owner ran the publication checks of organization `cobranch` and repository `website`, both clean, allowed public access in the Back-office, and made both public.
 
 ## Open questions
 
-- Where the daily and per-release crawl runs once something is public: a CronJob here, which needs a read-only token of each organization it crawls in the cluster, or a session that runs it on each release.
+None. Scanning pushes to public repositories before they are accepted is the product's next step ([ENG-338](https://linear.app/arikkfir/issue/ENG-338)).
